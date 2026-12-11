@@ -1,0 +1,16 @@
+{
+  "source": "https://github.com/logpai/loghub/blob/master/HDFS/HDFS_2k.log",
+  "events": 2000,
+  "levels": [
+    [
+      "INFO",
+      1920
+    ],
+    [
+      "WARN",
+      80
+    ]
+  ],
+  "ingest_seconds": 0.239,
+  "coverage_note": "Format compatibility only; not root cause accuracy."
+}

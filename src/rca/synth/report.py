@@ -1,12 +1,7 @@
-"""Render a CausalChain into (a) a structured result and (b) a human narrative.
+"""Render heuristic event classification and an optional model-generated narrative.
 
-Narrative generation has two paths:
-  • LLM path   — Gemini/OpenRouter/Ollama writes the prose, constrained by the
-                 synthesis prompt and then verified by lineage.verify_citations.
-  • Deterministic path — if no LLM is configured (or it emits an unsupported
-                 citation), we render a faithful templated summary from the chain.
-Either way the FACTS come from the deterministic chain, so output is never
-hallucinated; the LLM only improves readability.
+Reference checks only establish that cited event IDs exist in retrieved evidence;
+they do not validate claim support, causation, or uncited statements.
 """
 
 import re
@@ -21,9 +16,8 @@ from rca.synth.lineage import verify_citations
 # prompt and to enrich the deterministic narrative. These are operational best
 # practices — never presented as facts pulled from the logs.
 REMEDIATION = {
-    "DB_CONN": "Increase / tune the connection-pool size and acquisition timeout; hunt for "
-               "connection leaks (unclosed sessions); confirm the database is reachable and "
-               "not at max_connections; wrap the datasource in retry-with-backoff + a circuit breaker.",
+    "DB_CONN": "Inspect connection usage, pool limits, database health and potential leaks; "
+               "verify capacity and evidence before changing settings.",
     "OOM": "Capture a heap dump and inspect dominant retained objects; raise the heap limit only "
            "as a stopgap; look for unbounded caches or collections; tune GC; add memory-pressure alerts.",
     "DEADLOCK": "Identify the conflicting transactions and enforce a consistent lock-acquisition "
@@ -77,7 +71,7 @@ class RCAResult:
     chain: CausalChain
     evidence: list[EvidenceRow]
     llm_used: bool = False
-    citations_verified: bool = True
+    citations_verified: bool = False  # Only checks cited event IDs, never claim support.
     warnings: list[str] = field(default_factory=list)
 
 
@@ -85,7 +79,7 @@ def _classification_text(chain: CausalChain) -> str:
     lines = []
     if chain.trigger:
         t = chain.trigger
-        lines.append(f"ROOT TRIGGER (rare, earliest): event {t.event_id} @ {t.ts} "
+        lines.append(f"CANDIDATE (rare, earliest): event {t.event_id} @ {t.ts} "
                      f"[{t.component}] {t.message}")
         if t.stack_trace:
             lines.append(f"    stack_trace: {t.stack_trace}")
@@ -103,6 +97,12 @@ def _classification_text(chain: CausalChain) -> str:
                      f"[{s['component']}] {s['template_text']} (e.g. event {s['example_event_id']})")
     for n in chain.notes:
         lines.append(f"NOTE: {n}")
+    for hypothesis in getattr(chain, "hypotheses", []):
+        lines.append(f"COMPETING CANDIDATE: event {hypothesis['event_id']} "
+                     f"rule points {hypothesis['score']} (uncalibrated; not probability)")
+        lines.append(f"  supporting rules: {hypothesis.get('reasons', [])}")
+        lines.append(f"  contradictions: {hypothesis.get('contradictions', [])}")
+        lines.append(f"  evidence gaps: {hypothesis.get('evidence_gaps', [])}")
     return "\n".join(lines) if lines else "No anomalies classified."
 
 
@@ -119,12 +119,12 @@ def deterministic_narrative(chain: CausalChain) -> tuple[str, str]:
 
     if chain.trigger:
         t = chain.trigger
-        answer = (f"Root cause for {chain.tenant_id}: {t.message} "
+        answer = (f"Leading hypothesis for {chain.tenant_id}: {t.message} "
                   f"({t.component}, event {t.event_id}).")
     else:
         answer = f"Anomalies detected for {chain.tenant_id}; no single rare trigger isolated."
 
-    parts = [f"**Answer:** {answer}", "", "**Causal chain (deterministically ordered):**"]
+    parts = [f"**Answer:** {answer}", "", "This is a candidate selected by a heuristic; ordering does not establish causation.", "", "**Observed event sequence:**"]
     for p in chain.precursors:
         parts.append(f"- Precursor (resource pressure): x{p['count']} `{p['template_text']}` "
                      f"beginning {p['first_seen']} (e.g. event {p['example_event_id']})")
@@ -135,8 +135,8 @@ def deterministic_narrative(chain: CausalChain) -> tuple[str, str]:
         fc = getattr(chain, "trigger_class", "")
         conf = getattr(chain, "confidence", 0)
         fc_label = f" [{fc}]" if fc and fc != "UNKNOWN" else ""
-        conf_label = f" (confidence {conf}/100)" if conf else ""
-        parts.append(f"- **Trigger (root cause){fc_label}:** {t.message} -- `{t.component}` "
+        conf_label = ""
+        parts.append(f"- **Candidate event{fc_label}:** {t.message} -- `{t.component}` "
                      f"(event {t.event_id} @ {t.ts}){conf_label}")
         if t.stack_trace:
             parts.append(f"    - stack trace: `{t.stack_trace.splitlines()[0]}` ...")
@@ -149,7 +149,7 @@ def deterministic_narrative(chain: CausalChain) -> tuple[str, str]:
         parts.append(f"- _Note: {n}_")
     if chain.trigger:
         parts.append("")
-        parts.append("**Recommended actions:**")
+        parts.append("**Possible checks (review before acting):**")
         parts.append(f"- {_remediation_for(chain)}")
     return answer, "\n".join(parts)
 
@@ -186,13 +186,14 @@ def synthesize(
         ok, unsupported = verify_citations(text, evidence)
         if ok:
             result.narrative = text
-            result.answer = _extract_answer(text, det_answer)
             result.llm_used = True
+            result.citations_verified = True
+            result.warnings.append("Referenced event IDs were found in the evidence; claim support and causation were not verified.")
         else:
             result.citations_verified = False
             result.warnings.append(
-                f"LLM cited unsupported event ids {unsupported}; reverted to "
-                f"deterministic narrative to prevent hallucination.")
+                f"LLM output had no event references or cited unknown event IDs {unsupported}; "
+                f"used deterministic summary instead.")
     except Exception as exc:  # network / quota / provider error → safe fallback
         result.warnings.append(f"LLM synthesis unavailable ({type(exc).__name__}); "
                                f"used deterministic narrative.")

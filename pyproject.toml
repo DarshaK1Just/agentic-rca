@@ -5,8 +5,8 @@ description = "Agentic Root-Cause-Analysis engine for high-volume multi-tenant l
 requires-python = ">=3.10"
 readme = "README.md"
 
-# Dependencies are pinned in requirements.txt (the authoritative lockfile for the
-# prototype). This file documents project metadata and the console entrypoint.
+# Runtime dependencies are declared in requirements.txt.
+# This file documents project metadata and the console entrypoint.
 
 [project.scripts]
 rca = "rca.cli:app"

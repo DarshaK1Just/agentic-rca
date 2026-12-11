@@ -16,8 +16,17 @@ import re
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 
-# A new logical record starts with an ISO-8601 timestamp OR a JSON object at column 0.
-_RECORD_START = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}|^\{.*\"message\"")
+# Recognised record headers take precedence over identifiable stack continuations.
+_RECORD_START = re.compile(
+    r"^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}|^\{"
+    r"|^\d{6}\s+\d{6}\s+\d+\s+\w+\s+"
+    r"|^(?:TRACE|DEBUG|INFO|WARN(?:ING)?|ERR(?:OR)?|SEVERE|CRITICAL|FATAL)\s+"
+    r"|^(?:<\d+>\d?\s*)?(?:[A-Z][a-z]{2}\s+\d|\d{4}-\d{2}-\d{2}T)"
+)
+_STACK_CONTINUATION = re.compile(
+    r'^\s*(?:at\s+\S+|Caused by:|Suppressed:|\.\.\. \d+ more|'
+    r'Traceback \(most recent call last\):|File "[^"\n]+", line \d+)'
+)
 
 
 @dataclass
@@ -37,13 +46,15 @@ def read_records(path: str) -> Iterator[RawRecord]:
     with open(path, "r", encoding="utf-8", errors="replace") as fh:
         for idx, raw in enumerate(fh, start=1):
             line = raw.rstrip("\n")
-            if _RECORD_START.match(line):
+            if not line.strip():
+                continue
+            if current is not None and not _RECORD_START.match(line) and _STACK_CONTINUATION.match(line):
+                current.stack_trace_lines.append(line.strip())
+            else:
+                # Every nonempty, unrecognised line is its own RAW record rather
+                # than being discarded or folded into an unrelated event.
                 if current is not None:
                     yield current
                 current = RawRecord(line_no=idx, header=line)
-            elif current is not None and line.strip():
-                # Indented / non-timestamped, non-empty → continuation of prior record.
-                current.stack_trace_lines.append(line.strip())
-            # else: blank line with no open record — ignore.
     if current is not None:
         yield current

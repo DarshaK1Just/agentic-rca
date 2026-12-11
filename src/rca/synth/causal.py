@@ -1,32 +1,18 @@
-"""Deterministic causal-chain construction — the verifiable core of the RCA.
+"""Build scoped event hypotheses and an observed sequence.
 
-Hardened against every failure class an interviewer is likely to introduce:
-
-  • Classic resource exhaustion: DB connection-pool timeout (tested)
-  • OOM / heap exhaustion: OutOfMemoryError / GC overhead / heap space
-  • Thread-pool saturation: RejectedExecutionException / TaskRejectedException
-  • Deadlock: DeadlockException / deadlock found / deadlock detected
-  • Disk saturation: IOException: no space / DiskFullException
-  • Message-queue lag: ConsumerLag exceeded / offset lag / Kafka lag
-  • Downstream service: gRPC DEADLINE_EXCEEDED / UNAVAILABLE
-  • State transitions: circuit breaker, health-check state changes, bulkhead open
-  • Gradual degradation: slow resource pressure over many minutes with no
-    single trigger — handled by surfacing the OLDEST, rarest anomaly as the
-    likely initiator with a low-confidence flag.
-
-Two new capabilities vs v1:
-  1. Multi-root-cause: find_all_chains() returns one CausalChain per independent
-     failure cluster for a tenant. The agent uses this when a single tenant has
-     multiple concurrent unrelated failures.
-  2. Confidence scoring: each chain carries a 0-100 score based on chronology
-     verification, rarity contrast between trigger and symptoms, and stack-trace
-     presence. The LLM validation node uses this to decide whether to enhance.
+A candidate's severity, signature, stack trace and temporal relationship to
+selected state/error patterns inform a transparent heuristic ranking. Equally
+supported or contradicted candidates do not become a leading trigger. These
+rules and legacy scores are not calibrated probabilities or causal validation.
+The rules do not establish dependency edges, customer impact, or why a failure
+occurred. Competing candidates and evidence gaps must remain reviewable.
 """
 
 from dataclasses import dataclass, field
 
 from rca.store.duckdb_store import DuckDBStore
 from rca.store.schema import EvidenceRow
+from rca.synth.hypotheses import rank_hypotheses
 
 # A template is a "flood" (symptom) once it repeats beyond this many times in scope.
 FLOOD_MIN_COUNT = 10
@@ -80,7 +66,8 @@ class CausalChain:
     symptoms: list[dict] = field(default_factory=list)      # high-count, AT/AFTER trigger
     notes: list[str] = field(default_factory=list)
     chronology_verified: bool = False
-    confidence: int = 0    # 0–100; used by the LLM validation node
+    confidence: int = 0    # Legacy heuristic points; not calibrated confidence.
+    hypotheses: list[dict] = field(default_factory=list)
 
     def all_evidence_ids(self) -> list[int]:
         ids = []
@@ -110,12 +97,21 @@ def build_causal_chain(
     transitions = [e for e in rare if _is_transition(e)]
     rare_errors  = [e for e in rare if not _is_transition(e)]
 
-    if rare_errors:
-        # Sort: earliest first; break ties by severity descending.
-        rare_errors_sorted = sorted(rare_errors, key=lambda e: (e.ts, -_sev(e.level)))
-        chain.trigger = rare_errors_sorted[0]
-        chain.trigger_class = classify_failure(chain.trigger)
-        chain.contributing = [e for e in rare_errors_sorted[1:]]
+    chain.hypotheses = rank_hypotheses(
+        rare_errors, transitions, [e for e in flood if _sev(e.level) >= 4], classify_failure)
+    by_id = {e.event_id: e for e in rare_errors}
+    if chain.hypotheses and chain.hypotheses[0]['status'] == 'leading':
+        primary = chain.hypotheses[0]
+        chain.trigger = by_id[primary['event_id']]
+        chain.trigger_class = primary['failure_class']
+    elif chain.hypotheses:
+        contested = chain.hypotheses[0]['status'] == 'contested'
+        chain.notes.append('Candidate attribution is ambiguous; competing hypotheses remain unresolved.'
+                           if contested else 'Insufficient corroborating evidence to select a leading candidate.')
+    chain.contributing = [by_id[h['event_id']] for h in chain.hypotheses
+                          if chain.trigger is None or h['event_id'] != chain.trigger.event_id]
+    if chain.hypotheses:
+        chain.notes.append('Candidate ranking uses uncalibrated heuristic points, not a causal probability; independent verification is required.')
 
     chain.transitions = sorted(transitions, key=lambda e: e.ts)
 
@@ -139,21 +135,20 @@ def build_causal_chain(
         else:
             chain.symptoms.append(summary)
 
-    # Chronology invariant.
+    # Ordering is an observation, not proof that one event caused another.
     if chain.trigger and chain.symptoms:
         earliest = min(str(s["first_seen"]) for s in chain.symptoms)
         chain.chronology_verified = str(chain.trigger.ts) <= earliest
         if chain.chronology_verified:
             chain.notes.append(
-                f"Chronology verified: trigger at {chain.trigger.ts} precedes "
-                f"the symptom flood beginning {earliest}.")
+                f"Observed ordering: candidate at {chain.trigger.ts} precedes "
+                f"the selected event pattern beginning {earliest}; this does not prove causation.")
         else:
             chain.notes.append(
                 "WARNING: earliest rare error does NOT precede the flood; "
                 "trigger attribution is low-confidence.")
     elif chain.trigger and not chain.symptoms:
-        chain.chronology_verified = True
-        chain.notes.append("Isolated anomaly with no downstream flood in scope.")
+        chain.notes.append("No later symptom pattern was found in scope; ordering cannot be assessed.")
 
     # Gradual-degradation note: only precursors, no trigger — resource pressure.
     if not chain.trigger and chain.precursors:
@@ -213,7 +208,7 @@ def find_all_chains(
 
 
 def _confidence(chain: CausalChain) -> int:
-    """Heuristic 0–100 confidence score — higher means more trustworthy."""
+    """Legacy heuristic evidence score; not a calibrated probability or causal proof."""
     score = 0
     if chain.trigger:
         score += 30

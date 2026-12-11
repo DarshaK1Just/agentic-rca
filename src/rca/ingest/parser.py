@@ -17,6 +17,7 @@ Strategy:
 from __future__ import annotations
 
 import json
+from datetime import datetime
 import re
 
 from rca.store.schema import Level
@@ -106,6 +107,13 @@ _LEVEL_FIRST = re.compile(
 )
 
 
+_HDFS = re.compile(
+    r"^(?P<date>\d{6})\s+(?P<clock>\d{6})\s+\d+\s+"
+    r"(?P<level>TRACE|DEBUG|INFO|WARN(?:ING)?|ERR(?:OR)?|FATAL)\s+"
+    r"(?P<component>[^:]+):\s*(?P<message>.*)$", re.IGNORECASE,
+)
+
+
 class ParsedLine(dict):
     """Thin dict with keys: ts, tenant, level, component, message."""
 
@@ -149,6 +157,18 @@ def parse_header(header: str) -> ParsedLine:
         d = m.groupdict()
         return ParsedLine(ts=d["ts"].strip(), tenant="DEFAULT", level=Level.INFO.value,
                           component=d["component"].strip(), message=d["message"].strip())
+
+    # HDFS Loghub format: YYMMDD HHMMSS PID LEVEL component: message.
+    m = _HDFS.match(header)
+    if m:
+        d = m.groupdict()
+        try:
+            ts = datetime.strptime(d["date"] + d["clock"], "%y%m%d%H%M%S").isoformat()
+        except ValueError:
+            pass  # Invalid dates remain visible as RAW below.
+        else:
+            return ParsedLine(ts=ts, tenant="DEFAULT", level=_norm_level(d["level"]),
+                              component=d["component"].strip(), message=d["message"].strip())
 
     # RAW fallback — still ingested, still analysable
     return ParsedLine(ts="", tenant="UNKNOWN", level=Level.RAW.value,

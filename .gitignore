@@ -27,3 +27,16 @@ package-lock.json
 # OS
 .DS_Store
 Thumbs.db
+
+# Keep the compiled Streamlit component so cloud deploys need no Node server.
+!frontend/package-lock.json
+frontend/test-results/
+frontend/playwright-report/
+
+# Private durable local ingestion workspaces
+.rca-workspaces/
+
+# Local deployment credentials
+.streamlit/secrets.toml
+.env.*
+!.env.example

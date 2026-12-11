@@ -1,0 +1,16 @@
+services:
+  console:
+    build: .
+    ports:
+      - "127.0.0.1:8501:8501"
+    environment:
+      RCA_WORKSPACE_DIR: /var/lib/rca
+    volumes:
+      - corpus-data:/var/lib/rca
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+volumes:
+  corpus-data:

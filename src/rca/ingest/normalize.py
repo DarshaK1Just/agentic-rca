@@ -42,10 +42,17 @@ def ingest_file(path: str) -> list[LogEvent]:
     return list(iter_events(path))
 
 
-def iter_events(path: str) -> Iterator[LogEvent]:
+def iter_events(
+    path: str, *, miner: DrainMiner | None = None, start_event_id: int = 0,
+) -> Iterator[LogEvent]:
+    """Stream one file, optionally sharing a corpus miner and event-ID sequence.
+
+    ``raw_line_no`` remains local to the original source file. Standalone callers
+    retain the original one-based event numbering.
+    """
     source = os.path.basename(path)
-    miner = DrainMiner()
-    eid = 0
+    miner = miner if miner is not None else DrainMiner()
+    eid = start_event_id
     for rec in read_records(path):
         parsed = parse_header(rec.header)
         template_id, template_text = miner.mine(parsed["message"])

@@ -1,0 +1,22 @@
+{
+  "source": "https://huggingface.co/datasets/logfit-project/Thunderbird",
+  "provenance": "Loghub Thunderbird real records; canonical JSON format adapter, no duplication",
+  "files": [
+    {
+      "name": "thunderbird-0.parquet",
+      "sha256": "ba681d346c8a1a87a8f67f09a83b88774ade22ccc07354d3d51a1680b47347b1"
+    }
+  ],
+  "records": 2854219,
+  "ingested_events": 2854219,
+  "preparation_seconds": 1.1185567380161956,
+  "ingestion_wall_seconds": 114.09396365299472,
+  "records_per_second": 25016.38919900109,
+  "templates": 1000,
+  "source_bytes": 510280071,
+  "database_bytes": 214970368,
+  "peak_process_rss_kib": 1391720,
+  "investigation_seconds": 8.202841730992077,
+  "answer": "No WARN/ERROR/FATAL events found in the loaded corpus.",
+  "limitations": "No severity field in mirror: RAW preserved; anomaly labels excluded. Tests throughput/storage, not diagnostic correctness. Host grouping is not authenticated tenancy."
+}

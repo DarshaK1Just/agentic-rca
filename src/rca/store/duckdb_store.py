@@ -38,11 +38,11 @@ class DuckDBStore:
     def __init__(self, db_path: str = ":memory:") -> None:
         self.con = duckdb.connect(db_path)
         self.con.execute(_DDL)
+        self._ingestion_counts: tuple[int, int] | None = None
 
     # ── ingestion ──────────────────────────────────────────────────────────
     def load_events(self, events: list[LogEvent]) -> int:
-        """Bulk-insert via pandas DataFrame — DuckDB scans it with zero serialization
-        overhead, ~10-20× faster than executemany row-by-row."""
+        """Bulk-insert a caller-bounded event batch through a pandas DataFrame."""
         if not events:
             return 0
         import pandas as pd
@@ -65,7 +65,21 @@ class DuckDBStore:
             for e in events
         ])
         self.con.execute("INSERT INTO events SELECT * FROM df")
+        self._ingestion_counts = None
         return len(df)
+
+    def ingestion_counts(self) -> tuple[int, int]:
+        """Corpus counts, cached until the next ingestion through this store.
+
+        Intended for the owned immutable investigation corpus. External SQL writes
+        must invalidate this cache or use a new store instance.
+        """
+        if self._ingestion_counts is None:
+            total, raw = self.con.execute(
+                "SELECT count(*), count(*) FILTER (WHERE level='RAW') FROM events"
+            ).fetchone()
+            self._ingestion_counts = (total, raw)
+        return self._ingestion_counts
 
     def build_indexes(self) -> None:
         """Create structural indexes once — call AFTER all files are loaded,

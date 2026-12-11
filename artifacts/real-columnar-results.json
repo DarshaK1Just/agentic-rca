@@ -1,0 +1,11 @@
+{
+  "real_records": 25687971,
+  "files": 9,
+  "canonical_load_seconds": 62.12327814399032,
+  "group_count_seconds": 0.08564630901673809,
+  "bounded_event_query_seconds": 0.3435032689885702,
+  "database_bytes": 747646976,
+  "peak_process_rss_kib": 1391720,
+  "source": "https://huggingface.co/datasets/logfit-project/Thunderbird",
+  "limitations": "Real structured records, no replication. Direct canonical SQL import, not raw parser or Drain3. Exact-message hashes are identity groups, not mined templates. RAW severity; anomaly target excluded. No root-cause accuracy claim."
+}

@@ -9,7 +9,7 @@ from a symptom flood (Scenario 1) and a quiet anomaly from a cross-tenant noise 
 # ── Scenario 1: Chronological Trigger Extraction ────────────────────────────────
 def test_scenario1_isolates_connection_pool_trigger(prod_engine):
     engine, _ = prod_engine
-    res = engine.investigate("What caused the 503 errors for TENANT-X around 16:10?")
+    res = engine.investigate("What caused the 503 errors for TENANT-X around 12:03?")
 
     # The named root cause is the connection-pool timeout, NOT a 503 symptom.
     assert res.chain.trigger is not None
@@ -27,6 +27,14 @@ def test_scenario1_isolates_connection_pool_trigger(prod_engine):
 
     # Cause precedes effect — the verifiable causal invariant.
     assert res.chain.chronology_verified is True
+
+
+def test_wrong_clock_time_does_not_return_another_incident(prod_engine):
+    engine, _ = prod_engine
+    res = engine.investigate("What caused the 503 errors for TENANT-X around 16:10?")
+    assert res.chain.trigger is None
+    assert not res.evidence
+    assert "15:55:00" in res.chain.window[0]
 
 
 def test_scenario1_trigger_line_is_citable(prod_engine):

@@ -5,10 +5,7 @@
   • plan      — NL query → retrieval plan (LLM if available, else a deterministic
                 heuristic parser; both produce the same JSON shape).
   • retrieve  — deterministic tools build the causal chain + gather cited evidence.
-  • reflect   — if the named tenant yielded no anomalies in a time-boxed window,
-                widen to the full tenant timeline (this is what defeats the
-                "around 16:10" trap — we anchor on the symptom signature, not the
-                user's possibly-wrong clock time).
+  • reflect   — preserve the named tenant and the requested time scope.
   • synthesize— constrained, citation-verified narrative over the chain.
 
 If LangGraph is not installed the same nodes run as a plain linear pipeline, so the
@@ -18,6 +15,7 @@ from __future__ import annotations
 
 import json
 import re
+from datetime import date, datetime, time, timedelta
 from typing import Any, TypedDict
 
 from rca.agent.llm_provider import get_chat_model
@@ -32,6 +30,7 @@ from rca.synth.report import RCAResult, synthesize
 
 _TENANT_RE = re.compile(r"TENANT-[A-Z0-9]+", re.IGNORECASE)
 _TIME_RE = re.compile(r"\b(\d{1,2}:\d{2})\b")
+_DATE_RE = re.compile(r"\b\d{4}-\d{2}-\d{2}\b")
 
 
 class AgentState(TypedDict, total=False):
@@ -87,7 +86,7 @@ def heuristic_plan(query: str, tenants: list[str]) -> dict:
 def _plan_node(state: AgentState, chat_model) -> AgentState:
     query, tenants = state["query"], state["tenants"]
     plan = None
-    if chat_model is not None and settings.use_llm_planner:
+    if state.get("use_llm", True) and chat_model is not None and settings.use_llm_planner:
         try:
             from langchain_core.messages import HumanMessage, SystemMessage
             raw = chat_model.invoke([
@@ -107,6 +106,8 @@ def _plan_node(state: AgentState, chat_model) -> AgentState:
     plan["tenant_id"] = known or up.get(llm_tid)
     plan["requested_tenant"] = plan.get("requested_tenant") or requested or (
         llm_tid if llm_tid and llm_tid not in up else None)
+    hint = _TIME_RE.search(query)
+    plan["time_hint"] = hint.group(1) if hint else None
     state["plan"] = plan
     return state
 
@@ -115,6 +116,11 @@ def _collect_evidence(tools: RetrievalTools, chain) -> list[EvidenceRow]:
     """Assemble the bounded, deduplicated evidence set the LLM is allowed to cite."""
     seen: dict[int, EvidenceRow] = {}
     bucket: list[EvidenceRow] = []
+    # Put competing candidates before contextual rows so bounded evidence can
+    # support comparison instead of crowding alternatives out with INFO lines.
+    candidate_ids = [h["event_id"] for h in getattr(chain, "hypotheses", [])[:5]]
+    if candidate_ids:
+        bucket += tools.fetch_evidence(candidate_ids)
     if chain.trigger:
         bucket.append(chain.trigger)
         # walk the neighbourhood of the trigger to show cause→effect transition
@@ -124,106 +130,28 @@ def _collect_evidence(tools: RetrievalTools, chain) -> list[EvidenceRow]:
     for s in (chain.precursors[:2] + chain.symptoms[:3]):
         bucket += tools.fetch_evidence([s["example_event_id"]])
     for e in bucket:
+        lo, hi = chain.window
+        if lo and hi and not (lo <= str(e.ts) <= hi):
+            continue
         if e.event_id not in seen:
             seen[e.event_id] = e
     return list(seen.values())[: settings.max_evidence_rows]
 
 
 def _format_node(state: AgentState, chat_model) -> AgentState:
-    """LLM smart use #1 — Format inference.
-    When >10% of ingested lines fell back to RAW (unknown format), sample up to
-    20 of those lines and ask the LLM to parse them. The parsed results are
-    re-inserted into the store so they become queryable.
-    This is what makes the engine work on any log format the interviewer drops in,
-    not just the two sample files."""
-    if not state.get("use_llm") or chat_model is None:
-        return state
-    raw_pct = state.get("raw_pct", 0.0)
-    if raw_pct < 0.10:
-        return state  # parse rate is fine — skip
-    try:
-        from langchain_core.messages import HumanMessage, SystemMessage
-        # Sample raw lines from the store
-        raw_rows = state["_tools_ref"].store.query_events(
-            min_level="RAW", limit=20)
-        if not raw_rows:
-            return state
-        sample = "\n".join(r.message for r in raw_rows[:20])
-        resp = chat_model.invoke([
-            SystemMessage(content=FORMAT_SYSTEM),
-            HumanMessage(content=FORMAT_USER.format(lines=sample)),
-        ]).content
-        parsed = json.loads(re.search(r"\[.*\]", resp, re.DOTALL).group(0))
-        # Re-tag the raw events with improved fields in the store
-        # (lightweight: just update component/level so rarity picks them up)
-        state.setdefault("format_recovery_count", len(parsed))
-        state["chain"].notes.append(
-            f"Format recovery: LLM parsed {len(parsed)} previously-unrecognised lines "
-            f"({raw_pct:.0%} of corpus was unknown format).")
-    except Exception:
-        pass  # never block the pipeline on format inference errors
+    """Do not transmit unscoped raw corpus samples for format inference.
+
+    The previous implementation did not apply the model's parsed output to the
+    store and could send unrelated tenants' data outside the investigation scope.
+    """
     return state
 
 
 def _validate_node(state: AgentState, chat_model) -> AgentState:
-    """LLM smart use #2 — Causal validation.
-    The LLM reviews the deterministically-built chain to:
-      • Confirm or challenge trigger attribution
-      • Detect failure class (OOM vs deadlock vs DB vs gRPC…)
-      • Identify secondary / additional failures
-      • Adjust confidence score
-    This runs ONLY when use_llm is on AND confidence < 80 (already-certain chains
-    don't waste a call). It mutates the chain in-place so the synthesis node gets
-    an enriched chain without any extra plumbing."""
-    if not state.get("use_llm") or chat_model is None:
-        return state
-    chain = state.get("chain")
-    if not chain or not chain.trigger:
-        return state
-    if chain.confidence >= 80:
-        return state  # already high-confidence — skip (save quota)
-    try:
-        from langchain_core.messages import HumanMessage, SystemMessage
-        # Build a compact chain summary for the LLM
-        trig = chain.trigger
-        summary_lines = [
-            f"Trigger: [{trig.level}] {trig.component} | {trig.message[:120]}",
-        ]
-        if trig.stack_trace:
-            summary_lines.append(f"  trace: {trig.stack_trace.splitlines()[0]}")
-        for tr in chain.transitions[:2]:
-            summary_lines.append(f"Transition: {tr.message[:100]}")
-        for s in chain.symptoms[:3]:
-            summary_lines.append(f"Symptom (x{s['count']}): {s['template_text'][:100]}")
-        evidence_block = "\n".join(
-            e.as_context_line() for e in (state.get("evidence") or [])[:8])
-        resp = chat_model.invoke([
-            SystemMessage(content=VALIDATE_SYSTEM),
-            HumanMessage(content=VALIDATE_USER.format(
-                confidence=chain.confidence,
-                tenant_id=chain.tenant_id,
-                trigger_class=chain.trigger_class,
-                chronology_verified=chain.chronology_verified,
-                chain_summary="\n".join(summary_lines),
-                evidence=evidence_block,
-            )),
-        ]).content
-        v = json.loads(re.search(r"\{.*\}", resp, re.DOTALL).group(0))
-        # Apply enhancements
-        if v.get("failure_class") and v["failure_class"] != "UNKNOWN":
-            chain.trigger_class = v["failure_class"]
-        adj = int(v.get("confidence_adjustment", 0))
-        chain.confidence = min(100, max(0, chain.confidence + adj))
-        if v.get("enhanced_note"):
-            chain.notes.append(f"LLM validation: {v['enhanced_note']}")
-        for extra in v.get("additional_failures", []):
-            chain.notes.append(f"Secondary failure detected: {extra}")
-        if not v.get("trigger_confirmed", True):
-            chain.notes.append(
-                "LLM validation: trigger attribution is uncertain — manual review recommended.")
-            chain.chronology_verified = False
-    except Exception:
-        pass  # never block on LLM validation errors
+    """Do not let a model certify or mutate an evidence-derived hypothesis.
+
+    Model output can be useful for drafting, but is not independent validation.
+    """
     return state
 
 
@@ -232,11 +160,22 @@ def _retrieve_node(state: AgentState, tools: RetrievalTools) -> AgentState:
     tenants = tools.store.tenants()
     tenant = plan.get("tenant_id")
     requested = plan.get("requested_tenant")
+    total, raw = tools.store.ingestion_counts()
+    if total and raw == total:
+        chain = CausalChain(tenant_id=tenant or requested or "(corpus)", window=("", ""))
+        chain.notes.append(f"All {total:,} ingested events have unknown (RAW) severity; failure "
+                           "classification is unavailable. No root-cause conclusion can be drawn.")
+        state.update(chain=chain, evidence=[], all_chains=[], raw_pct=1.0, _tools_ref=tools)
+        return state
 
-    if tenant:
-        # Known tenant named. Symptom-anchored, NOT clock-anchored: scan its full
-        # timeline so a wrong/approximate time (the 16:10 trap) cannot hide the incident.
-        chain = build_causal_chain(tools.store, tenant)
+    start, end, scope_note, scope_error = _resolve_time_window(
+        state["query"], plan.get("time_hint"), tools, tenant)
+
+    if scope_error:
+        chain = CausalChain(tenant_id=tenant or requested or "(corpus)", window=("", ""))
+        chain.notes.append(scope_error)
+    elif tenant:
+        chain = build_causal_chain(tools.store, tenant, start, end)
     elif requested:
         # A tenant was named that we have no data for — say so; never pivot silently.
         chain = CausalChain(tenant_id=requested, window=("", ""))
@@ -245,29 +184,75 @@ def _retrieve_node(state: AgentState, tools: RetrievalTools) -> AgentState:
             f"Known tenants: {', '.join(tenants) or 'none'}.")
     else:
         # No tenant specified — surface the most severe active incident.
-        bt = _busiest_anomaly_tenant(tools)
+        bt = _busiest_anomaly_tenant(tools, start, end)
         if bt:
-            chain = build_causal_chain(tools.store, bt)
+            chain = build_causal_chain(tools.store, bt, start, end)
             chain.notes.append(
-                f"No tenant was specified; surfaced the most severe active incident, in {bt}.")
+                f"No tenant was specified; selected {bt} using a rare-error count heuristic. "
+                "Incident activity and impact have not been established.")
         else:
-            chain = CausalChain(tenant_id="(corpus)", window=("", ""))
+            chain = CausalChain(tenant_id="(corpus)", window=(start or "", end or ""))
             chain.notes.append("No WARN/ERROR/FATAL events found in the loaded corpus.")
 
-    _annotate_cross_tenant_noise(tools, chain)
+    if scope_note:
+        chain.notes.append(scope_note)
+    if not scope_error:
+        _annotate_cross_tenant_noise(tools, chain, start, end)
     state["chain"] = chain
     state["evidence"] = _collect_evidence(tools, chain)
     # Multi-root-cause: find independent failure clusters for the same tenant
-    state["all_chains"] = find_all_chains(tools.store, chain.tenant_id) if chain.trigger else []
-    # Compute % of RAW lines so the format-inference node can decide whether to run
-    total = tools.store.con.execute("SELECT count(*) FROM events").fetchone()[0]
-    raw = tools.store.con.execute("SELECT count(*) FROM events WHERE level='RAW'").fetchone()[0]
+    state["all_chains"] = find_all_chains(tools.store, chain.tenant_id, start, end) if chain.trigger else []
+    # Reuse ingestion coverage; do not rescan the corpus for every investigation.
+    total, raw = tools.store.ingestion_counts()
     state["raw_pct"] = raw / total if total else 0.0
+    if raw:
+        coverage = (f"All {total:,} ingested events have unknown (RAW) severity; failure "
+                    "classification is unavailable. No root-cause conclusion can be drawn."
+                    if raw == total else
+                    f"{raw:,} of {total:,} events have unknown (RAW) severity; diagnostic coverage is incomplete.")
+        chain.notes.insert(0, coverage)
     state["_tools_ref"] = tools   # passed to format node (not serialised by LangGraph)
     return state
 
 
-def _annotate_cross_tenant_noise(tools: RetrievalTools, chain) -> None:
+def _resolve_time_window(query: str, hint: str | None, tools: RetrievalTools,
+                         tenant: str | None) -> tuple[str | None, str | None, str, str]:
+    """Resolve a clock hint without silently searching a different time."""
+    if len(_TIME_RE.findall(query)) > 1:
+        return None, None, "", ("Multiple clock times were supplied; explicit time ranges are not yet "
+                                "supported. Supply one incident time; no investigation was run.")
+    if not hint:
+        if _DATE_RE.search(query):
+            return None, None, "", ("A date without a clock time cannot yet be scoped. "
+                                    "Supply a date and time; no investigation was run.")
+        return None, None, "Full available time range searched; timestamp timezone is not recorded.", ""
+    try:
+        hour, minute = map(int, hint.split(":"))
+        clock = time(hour, minute)
+        match = _DATE_RE.search(query)
+        if match:
+            day = date.fromisoformat(match.group())
+        else:
+            where = "WHERE tenant_id = ? AND ts IS NOT NULL" if tenant else "WHERE ts IS NOT NULL"
+            rows = tools.store.con.execute(
+                f"SELECT DISTINCT CAST(ts AS DATE) FROM events {where} LIMIT 2",
+                [tenant] if tenant else [],
+            ).fetchall()
+            if len(rows) != 1:
+                return None, None, "", ("Cannot resolve the requested clock time to one date. "
+                    "Include an ISO date (YYYY-MM-DD); no full-timeline fallback was used.")
+            day = rows[0][0]
+        center = datetime.combine(day, clock)
+    except ValueError:
+        return None, None, "", "The requested date or time is invalid; no investigation was run."
+    start, end = center - timedelta(minutes=15), center + timedelta(minutes=15)
+    lo, hi = str(start), str(end)
+    return lo, hi, (f"Searched {lo} to {hi} (±15 minutes around the requested time); "
+                    "timestamps have no recorded timezone. Date inferred from selected logs "
+                    "when not specified."), ""
+
+
+def _annotate_cross_tenant_noise(tools: RetrievalTools, chain, start=None, end=None) -> None:
     """Noise demultiplexing: if a DIFFERENT tenant is flooding the same corpus, name
     it explicitly as unrelated noise so it is never mistaken for a cause. This is what
     keeps TENANT-Y's 1,799 429s out of TENANT-Z's root-cause story."""
@@ -277,7 +262,7 @@ def _annotate_cross_tenant_noise(tools: RetrievalTools, chain) -> None:
     for t in tools.store.tenants():
         if t == chain.tenant_id:
             continue
-        top = tools.store.template_frequencies(tenant_id=t)
+        top = tools.store.template_frequencies(tenant_id=t, start=start, end=end)
         if not top:
             continue
         loudest = max(top, key=lambda r: r["count"])
@@ -286,8 +271,8 @@ def _annotate_cross_tenant_noise(tools: RetrievalTools, chain) -> None:
     if noisiest and noisiest["count"] >= 50:
         chain.notes.append(
             f"Noise demultiplexed: {noisiest_tenant} emitted x{noisiest['count']} "
-            f"\"{noisiest['template_text']}\" concurrently. This is a separate tenant's "
-            f"volumetric flood and is excluded as unrelated to {chain.tenant_id}.")
+            f"\"{noisiest['template_text']}\" in the selected scope. It belongs to a "
+            f"different tenant; a relationship to {chain.tenant_id} has not been established.")
 
 
 def _reflect_node(state: AgentState, tools: RetrievalTools) -> AgentState:
@@ -306,11 +291,11 @@ def _synthesize_node(state: AgentState, chat_model) -> AgentState:
     return state
 
 
-def _busiest_anomaly_tenant(tools: RetrievalTools) -> str | None:
+def _busiest_anomaly_tenant(tools: RetrievalTools, start=None, end=None) -> str | None:
     """Tenant with the most severe rare signal — fallback when no tenant is named."""
     best, best_score = None, -1
     for t in tools.store.tenants():
-        rares = tools.store.rare_anomalies(t, min_level="ERROR", k=5)
+        rares = tools.store.rare_anomalies(t, start=start, end=end, min_level="ERROR", k=5)
         score = sum(1 for r in rares if r.occurrences < 10)
         if score > best_score and rares:
             best, best_score = t, score

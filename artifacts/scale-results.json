@@ -1,0 +1,87 @@
+{
+  "platform": "Linux-6.8.0-149-generic-x86_64-with-glibc2.35",
+  "threads": 4,
+  "memory_limit": "4GB",
+  "results": [
+    {
+      "rows": 1000000,
+      "synthetic": true,
+      "scope": "DuckDB SQL generation + tenant-filtered rare_anomalies; not raw parsing, UI, LLM, or RCA accuracy",
+      "generation_seconds": 1.292836921988055,
+      "query_ms": [
+        5.0134260090999305,
+        6.5933080040849745,
+        3.881078999256715,
+        2.8879349993076175,
+        2.9763519996777177
+      ],
+      "query_median_ms": 3.881078999256715,
+      "query_max_ms": 6.5933080040849745,
+      "database_bytes": 5517312,
+      "returned_ids": [
+        3253,
+        7253
+      ]
+    },
+    {
+      "rows": 25000000,
+      "synthetic": true,
+      "scope": "DuckDB SQL generation + tenant-filtered rare_anomalies; not raw parsing, UI, LLM, or RCA accuracy",
+      "generation_seconds": 22.461815777001902,
+      "query_ms": [
+        4.225404001772404,
+        7.02112601720728,
+        3.60213199746795,
+        7.117741013644263,
+        3.6957470001652837
+      ],
+      "query_median_ms": 4.225404001772404,
+      "query_max_ms": 7.117741013644263,
+      "database_bytes": 128987136,
+      "returned_ids": [
+        3253,
+        7253
+      ]
+    },
+    {
+      "rows": 50000000,
+      "synthetic": true,
+      "scope": "DuckDB SQL generation + tenant-filtered rare_anomalies; not raw parsing, UI, LLM, or RCA accuracy",
+      "generation_seconds": 46.74864773999434,
+      "query_ms": [
+        5.032932996982709,
+        2.930787013610825,
+        3.1109410047065467,
+        2.996352006448433,
+        2.9433649906422943
+      ],
+      "query_median_ms": 2.996352006448433,
+      "query_max_ms": 5.032932996982709,
+      "database_bytes": 257699840,
+      "returned_ids": [
+        3253,
+        7253
+      ]
+    },
+    {
+      "rows": 70000000,
+      "synthetic": true,
+      "scope": "DuckDB SQL generation + tenant-filtered rare_anomalies; not raw parsing, UI, LLM, or RCA accuracy",
+      "generation_seconds": 54.77988471198478,
+      "query_ms": [
+        4.987735999748111,
+        3.3450389746576548,
+        3.1922589987516403,
+        3.8113909831736237,
+        3.2498639775440097
+      ],
+      "query_median_ms": 3.3450389746576548,
+      "query_max_ms": 4.987735999748111,
+      "database_bytes": 360198144,
+      "returned_ids": [
+        3253,
+        7253
+      ]
+    }
+  ]
+}

@@ -57,7 +57,7 @@ def _import_graph() -> None:
     import rca.pipeline          # noqa: F401  (pulls in the full engine graph)
 
 
-_evict_rca()
+# Preserve module-level worker registries across Streamlit reruns.
 for _attempt in range(4):
     try:
         _import_graph()
@@ -70,7 +70,11 @@ else:
 
 # ── 4. Run the Streamlit frontend in-process ──────────────────────────────────
 # Override __file__ so path calculations inside webapp.py resolve correctly.
-_webapp = _SRC / "rca" / "webapp.py"
-_g = globals().copy()
-_g["__file__"] = str(_webapp)
-exec(_webapp.read_text(encoding="utf-8"), _g)  # noqa: S102
+if os.environ.get("RCA_LEGACY_UI") == "1":
+    _webapp = _SRC / "rca" / "webapp.py"
+    _g = globals().copy()
+    _g["__file__"] = str(_webapp)
+    exec(_webapp.read_text(encoding="utf-8"), _g)
+else:
+    from rca.react_app import main
+    main()

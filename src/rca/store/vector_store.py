@@ -12,6 +12,8 @@ deterministic pipeline and its tests never require them.
 """
 from __future__ import annotations
 
+import uuid
+
 from rca.config import settings
 from rca.store.duckdb_store import DuckDBStore
 
@@ -33,13 +35,11 @@ class TemplateVectorIndex:
         ef = embedding_functions.SentenceTransformerEmbeddingFunction(
             model_name=settings.embed_model
         )
-        # Fresh collection each run keeps the prototype reproducible.
-        try:
-            self._client.delete_collection("templates")
-        except Exception:
-            pass
+        # Chroma's ephemeral client may share a process-wide backing store.
+        # Never reuse or delete another investigation's collection.
         self._collection = self._client.create_collection(
-            "templates", embedding_function=ef, metadata={"hnsw:space": "cosine"}
+            f"templates_{uuid.uuid4().hex}", embedding_function=ef,
+            metadata={"hnsw:space": "cosine"},
         )
 
     def build(self, store: DuckDBStore) -> int:

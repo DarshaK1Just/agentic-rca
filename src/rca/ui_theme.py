@@ -385,6 +385,40 @@ input, textarea, .stTextInput input, [data-baseweb="input"] input,
 .verdict.clear{ background:linear-gradient(135deg,rgba(52,211,153,.10),rgba(34,211,238,.05));
   border:1px solid rgba(52,211,153,.32);border-left:4px solid #34D399; }
 .verdict.clear .lab{ color:#6EE7B7; }
+
+/* Evidence-first investigation workspace */
+.stApp { background: #0b1018; }
+.block-container { max-width: 1480px; }
+.investigation-kicker, .workspace-label { color:#8fa8b8; font-size:.72rem; font-weight:700; letter-spacing:.12em; margin:1rem 0 .5rem; }
+.investigation-title { font-size:2rem; letter-spacing:-.035em; margin:0; color:#f2f6f7; }
+.investigation-subtitle { color:#b5c2cb; margin:.4rem 0 1.25rem; }
+.scope-strip { display:grid; grid-template-columns:1fr 2fr 1fr 1fr; gap:1rem; background:#121b25; border:1px solid #293847; border-radius:10px; padding:1rem 1.2rem; }
+.scope-strip span { display:block; font-size:.75rem; color:#a4b5c2; margin-bottom:.35rem; }
+.scope-strip strong { display:block; color:#eef4f6; font-size:.88rem; overflow-wrap:anywhere; }
+.hypothesis { background:#16242a; border:1px solid #3c5d5f; border-radius:10px; padding:1.3rem; }
+.hypothesis-label { color:#a8d9ce; font-size:.7rem; font-weight:700; letter-spacing:.1em; }
+.hypothesis h3 { color:#f4f8f8; margin:.65rem 0; font-size:1.2rem; }
+.hypothesis p { color:#d8e3e5; line-height:1.6; overflow-wrap:anywhere; }
+.hypothesis-ref { color:#a8c4c5; font-size:.8rem; padding-top:.5rem; }
+[data-testid="stExpander"] { border-color:#344453; background:#111a24; }
+[data-testid="stExpander"] summary { color:#e5eef1; }
+@media(max-width: 768px) { .scope-strip { grid-template-columns:1fr 1fr; } .investigation-title { font-size:1.6rem; } }
+@media(prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration:.01ms !important; animation-iteration-count:1 !important; scroll-behavior:auto !important; } }
+
+/* Investigation workspace refinements */
+.home-eyebrow,.home-label { color:#9eb5bd; font-size:.72rem; letter-spacing:.13em; font-weight:700; margin:1rem 0; }
+.home-title { color:#f2f7f7; font-size:clamp(2.2rem,4vw,3.7rem); line-height:1.07; letter-spacing:-.045em; margin:.45rem 0 1rem; }
+.home-lead { max-width:650px; color:#b6c7cc; font-size:1.08rem; line-height:1.6; margin-bottom:2rem; }
+.home-divider { border-top:1px solid #2c3c45; margin:2.5rem 0 1.5rem; }
+.home-support { color:#b3c2c9; margin-bottom:1rem; }
+.event-row { border:1px solid #30424c; border-left:3px solid #769b9c; border-radius:8px; background:#121d25; padding:.8rem 1rem; margin:.6rem 0 0; }
+.event-meta { display:flex; flex-wrap:wrap; gap:.6rem; color:#aabdc3; font-size:.72rem; font-family:monospace; }
+.event-role { color:#b9e0d7; font-family:Inter, sans-serif; font-weight:700; }
+.event-component { color:#adc0c8; font-size:.76rem; margin-top:.45rem; overflow-wrap:anywhere; }
+.event-message { color:#eef4f4; font-size:.86rem; line-height:1.5; margin-top:.35rem; overflow-wrap:anywhere; }
+.stButton>button[kind="primary"] { background:#b9ded6; color:#102122; box-shadow:none; border-radius:8px; }
+.stButton>button[kind="primary"]:hover { background:#d6eee8; color:#102122; box-shadow:none; transform:none; }
+.brand-mark { background:#b9ded6; box-shadow:none; border-radius:9px; }
 </style>
 """
 
@@ -404,9 +438,9 @@ def hero_html() -> str:
         '<div class="hero">'
         '<span class="eyebrow">Agentic Diagnostics</span>'
         '<h1>Root&nbsp;Cause&nbsp;Analysis for <span class="grad">multi-tenant logs</span></h1>'
-        '<p>Ask in plain English. The engine isolates the low-frequency trigger from the '
-        'symptom flood, demultiplexes cross-tenant noise, and returns a cited, '
-        'causally-ordered explanation — every claim traceable to a log line.</p>'
+        '<p>Ask in plain English. The engine surfaces rare events from the '
+        'surrounding noise and returns evidence and a possible explanation. '
+        'Review the evidence before drawing conclusions.</p>'
         '</div>'
     )
 
@@ -530,11 +564,11 @@ def note_html(text: str) -> str:
 # Ordered pipeline steps surfaced to the user (maps 1:1 to RCAEngine node names).
 INVESTIGATION_STEPS = [
     ("planner",     "Parsing the question &amp; planning retrieval"),
-    ("retriever",   "Scanning logs · isolating rare anomalies · ordering causally"),
+    ("retriever",   "Scanning logs · identifying rare events · ordering by time"),
     ("reflector",   "Demultiplexing cross-tenant noise"),
     ("formatter",   "Recovering any unrecognised log formats"),
-    ("validator",   "Validating the causal chain"),
-    ("synthesizer", "Writing the cited explanation"),
+    ("validator",   "Checking event ordering"),
+    ("synthesizer", "Preparing the investigation"),
 ]
 
 
@@ -571,13 +605,13 @@ def overview_html() -> str:
     steps = [
         ("1", "Ingest &amp; isolate",
          "Heterogeneous log lines are parsed deterministically, mined into templates, "
-         "and partitioned by tenant — one tenant&rsquo;s flood can never mask another&rsquo;s."),
+         "and grouped by tenant when tenant identifiers are available."),
         ("2", "Rank &amp; order",
          "Rare, high-severity events are ranked above repetitive symptoms, then ordered in "
-         "time so the trigger is separated from its downstream effects."),
+         "time to help identify a possible sequence."),
         ("3", "Cite &amp; synthesise",
-         "An agent assembles a small evidence set and writes a causal explanation — every "
-         "claim traceable to a log line, every citation verified."),
+         "An agent assembles an evidence set and may draft an interpretation. "
+         "Review the source lines and test alternative explanations."),
     ]
     cells = "".join(
         f'<div class="step"><div class="n">{n}</div><h4>{t}</h4><p>{p}</p></div>'

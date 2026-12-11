@@ -1,0 +1,2 @@
+# Preserve the public benchmark fixture's original CRLF records.
+benchmarks/data/*.log -text whitespace=cr-at-eol

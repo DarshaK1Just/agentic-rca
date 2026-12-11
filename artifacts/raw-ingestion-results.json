@@ -1,0 +1,8 @@
+{
+  "rows": 100000,
+  "raw_file_bytes": 8678890,
+  "wall_seconds": 1.9722526400000788,
+  "records_per_second": 50703.44334790496,
+  "synthetic": true,
+  "scope": "Physical text file through parser, Drain3, batched loader and index creation; not RCA accuracy"
+}

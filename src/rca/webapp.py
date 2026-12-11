@@ -24,7 +24,15 @@ import streamlit as st
 from rca.agent.llm_provider import llm_available
 from rca.config import settings
 from rca.pipeline import build_engine
+from rca.uploads import SessionUploads
+from rca.investigation_view import evidence_roles, source_names, suggested_checks
 from rca import ui_theme as ui
+
+# Keep deployments that point directly at this historical entry point working.
+if __name__ == "__main__" and os.environ.get("RCA_LEGACY_UI") != "1":
+    from rca.react_app import main
+    main()
+    st.stop()
 
 st.set_page_config(
     page_title="RCA Engine — Log Intelligence Console",
@@ -38,14 +46,14 @@ live = False
 provider_label = ""
 
 DATA_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "data"))
-os.makedirs(DATA_DIR, exist_ok=True)
+SAMPLE_FILES = ("auth_rate_limit_noise.log", "production_incident_01.log")
 
 # (tag, color, title, description, query)
 SAMPLES = [
     ("Trigger extraction", "#F43F5E", "Chronological trigger extraction",
      "A single DB connection-timeout sits beneath 237 downstream 503s — find the "
      "initiator, not the flood.",
-     "What caused the 503 errors for TENANT-X around 16:10?"),
+     "What caused the 503 errors for TENANT-X around 12:03?"),
     ("Noise demux", "#FB923C", "High-volume noise demultiplexing",
      "TENANT-Z's lone token-validation timeout is buried under TENANT-Y's 1,799-line "
      "rate-limit flood.",
@@ -65,14 +73,18 @@ st.session_state.setdefault("view", "home")
 st.session_state.setdefault("history", [])
 st.session_state.setdefault("result_cache", {})  # query_key → {res, stats}
 st.session_state.setdefault("upload_status", [])  # list of upload confirmation messages
+if "uploads" not in st.session_state:
+    st.session_state["uploads"] = SessionUploads()
+st.session_state.setdefault("engines", {})
 
 
 # ─────────────────────────────── engine cache ───────────────────────────────
-@st.cache_resource(show_spinner=False)
 def _engine_for(files_key: tuple, with_vectors: bool):
-    """Build + cache the engine once per (corpus, vectors) for the whole session.
-    Uses st.cache_resource (not cache_data) — the engine holds a DB connection."""
-    return build_engine(list(files_key), with_vectors=with_vectors)
+    """Keep data-bearing engines inside the current session, never a global cache."""
+    key = (files_key, with_vectors)
+    if key not in st.session_state["engines"]:
+        st.session_state["engines"][key] = build_engine(list(files_key), with_vectors=with_vectors)
+    return st.session_state["engines"][key]
 
 
 def _run_investigation(query: str, chosen: list, with_vectors: bool, use_llm: bool,
@@ -95,13 +107,13 @@ def _run_and_store(query: str, chosen: list, with_vectors: bool, use_llm: bool,
                    on_step=None):
     entry = _run_investigation(query, chosen, with_vectors, use_llm, on_step=on_step)
     res, stats = entry["res"], entry["stats"]
-    st.session_state["result"] = {"q": query, "res": res, "stats": stats}
+    st.session_state["result"] = {"q": query, "res": res, "stats": stats, "sources": list(chosen)}
 
     ts = datetime.datetime.now().strftime("%H:%M")
     tenant = res.chain.tenant_id or "?"
     answer_short = re.sub(r"^\s*\**\s*", "", res.answer)[:80]
     hist_entry = {"q": query, "tenant": tenant, "answer": answer_short,
-                  "ts": ts, "res": res, "stats": stats}
+                  "ts": ts, "res": res, "stats": stats, "sources": list(chosen)}
     hist = st.session_state["history"]
     if not hist or hist[0]["q"] != query:
         hist.insert(0, hist_entry)
@@ -132,7 +144,7 @@ def _restore(idx: int):
     st.session_state["q"] = entry["q"]
     st.session_state["view"] = "result"
     st.session_state["result"] = {"q": entry["q"], "res": entry["res"],
-                                   "stats": entry["stats"]}
+                                   "stats": entry["stats"], "sources": entry.get("sources", [])}
 
 
 def _delete_hist(idx: int):
@@ -144,12 +156,12 @@ with st.sidebar:
     st.markdown(ui.brand_html(), unsafe_allow_html=True)
 
     # ── Corpus ──────────────────────────────────────────────────────────────
-    available = sorted(
-        [os.path.join(DATA_DIR, f) for f in os.listdir(DATA_DIR) if f.endswith(".log")]
-    )
+    available = [os.path.join(DATA_DIR, name) for name in SAMPLE_FILES
+                 if os.path.isfile(os.path.join(DATA_DIR, name))]
+    available += st.session_state["uploads"].paths()
     st.markdown('<div class="side-label">Corpus</div>', unsafe_allow_html=True)
     chosen = st.multiselect("Log files", available, default=available,
-                            format_func=os.path.basename, label_visibility="collapsed")
+                            format_func=lambda p: os.path.basename(p).split("_", 1)[-1] if p in st.session_state["uploads"].paths() else os.path.basename(p), label_visibility="collapsed")
 
     # ── Upload log files ─────────────────────────────────────────────────────
     st.markdown('<div class="side-label">Upload logs</div>', unsafe_allow_html=True)
@@ -161,21 +173,18 @@ with st.sidebar:
     if uploaded:
         newly_added = []
         for uf in uploaded:
-            dest = os.path.join(DATA_DIR, uf.name)
-            if not os.path.exists(dest):
-                data = uf.read()
-                line_count = data.count(b"\n")
-                with open(dest, "wb") as fh:
-                    fh.write(data)
-                newly_added.append((uf.name, line_count))
+            data = uf.getvalue()
+            dest, added = st.session_state["uploads"].save(uf.name, data)
+            if added:
+                newly_added.append((os.path.basename(dest).split("_", 1)[-1], data.count(b"\n")))
 
         if newly_added:
             # Invalidate caches so the new file auto-loads on next investigate
             st.session_state.pop("warm_key", None)
-            _engine_for.clear()
+            st.session_state["engines"].clear()
             st.session_state["result_cache"].clear()
             # Build a friendly upload confirmation message
-            msgs = [f"✓ **{n}** — {l:,} lines ready" for n, l in newly_added]
+            msgs = [f"✓ {ui.esc(n)} — {l:,} lines ready" for n, l in newly_added]
             st.session_state["upload_status"] = msgs
             st.rerun()
 
@@ -192,10 +201,11 @@ with st.sidebar:
     live = llm_available()
 
     if live:
-        # Gemini key configured — default ON, show provider name
-        use_llm = st.checkbox("Use Gemini synthesis", value=True,
-                              help="Adds a Gemini-written cited narrative. Turn off for "
-                                   "instant deterministic-only answers (still 100% accurate).")
+        # Provider access is opt-in: retrieved evidence can contain sensitive log data.
+        use_llm = st.checkbox("Enable AI analysis", value=False,
+                              help="Sends the question and selected log evidence to the configured model provider. "
+                                   "Only enable this when you are authorized to share that data.")
+        st.caption("AI analysis sends the question and selected log evidence to the configured model provider.")
         provider_label = settings.gemini_model if hasattr(settings, "gemini_model") else settings.provider
         if use_llm:
             st.markdown(
@@ -247,107 +257,118 @@ with st.sidebar:
 
     st.markdown(
         '<div class="side-foot">Deterministic-first RCA &middot; tenant isolation, '
-        'template rarity and causal ordering precede every AI call.<br><br>'
+        'template rarity and time ordering support investigation.<br><br>'
         'v1.0 &middot; Confidential</div>', unsafe_allow_html=True)
 
 
 # ─────────────────────────────── result rendering ───────────────────────────
-def render_result(res, stats):
+def render_result(res, stats, sources, chosen):
+    """Present observations beside a deliberately qualified interpretation."""
     chain = res.chain
-    has_cause = chain.trigger is not None
-
-    if chain.chronology_verified:
-        chrono = ("verified", "#34D399")
-    elif has_cause:
-        chrono = ("unverified", "#F59E0B")
-    else:
-        chrono = ("n / a", "#64748B")
-
-    st.markdown(ui.metrics_html(stats.events, stats.distinct_templates,
-                                stats.ingest_seconds, chrono[0], chrono[1]),
+    trigger = chain.trigger
+    roles = evidence_roles(chain)
+    start, end = chain.window
+    tenant = chain.tenant_id or "Not specified"
+    st.markdown('<div class="investigation-kicker">INVESTIGATION / LOG ANALYSIS</div>'
+                '<h1 class="investigation-title">Investigation brief</h1>'
+                f'<p class="investigation-subtitle">{ui.esc(res.query)}</p>',
                 unsafe_allow_html=True)
+    if set(sources) != set(chosen):
+        st.warning("The selected files have changed since this investigation. These results use the original files shown below. Run the investigation again to use the current selection.")
+    st.markdown(
+        '<div class="scope-strip">'
+        f'<div><span>Tenant</span><strong>{ui.esc(tenant)}</strong></div>'
+        f'<div><span>Analysis window</span><strong>{ui.esc(start or "Unknown")} → {ui.esc(end or "Unknown")}</strong></div>'
+        f'<div><span>Evidence sample</span><strong>{len(res.evidence)} events</strong></div>'
+        '<div><span>Data source</span><strong>Logs only</strong></div></div>',
+        unsafe_allow_html=True)
+    st.caption("Sources: " + (", ".join(source_names(sources)) or "Not recorded") + " · Timestamps as recorded; timezone not established.")
+    for warning in res.warnings:
+        st.warning(warning)
 
-    answer = re.sub(r"^\s*(\([a-z]\)\s*)?\**\s*(answer)\s*:?\s*\**\s*", "",
-                    res.answer, flags=re.IGNORECASE).strip() or res.answer
-    st.markdown(ui.verdict_html(answer, chain.chronology_verified,
-                                res.citations_verified, res.llm_used, has_cause=has_cause),
+    left, right = st.columns([0.9, 1.1], gap="large")
+    with left:
+        st.markdown('<div class="workspace-label">INTERPRETATION</div>', unsafe_allow_html=True)
+        if trigger:
+            st.markdown(
+                '<div class="hypothesis"><div class="hypothesis-label">LEADING HYPOTHESIS</div>'
+                f'<h3>Investigate {ui.esc(trigger.component)}</h3>'
+                f'<p>A rare {ui.esc(trigger.level)} event was selected as a possible trigger: '
+                f'<strong>{ui.esc(trigger.message)}</strong></p>'
+                f'<div class="hypothesis-ref">Event {trigger.event_id} · {ui.esc(trigger.ts)}</div></div>',
                 unsafe_allow_html=True)
+            st.caption("This is a heuristic candidate, not a proven root cause. Temporal order alone does not establish causation.")
+        else:
+            if "no investigation was run" in res.answer.lower():
+                st.error(res.answer)
+            else:
+                st.info("No leading trigger was identified in the available evidence. This does not prove the service was healthy.")
+        if trigger:
+            st.markdown('#### Suggested next checks')
+            st.caption("Investigation prompts, not verified findings or remediation instructions.")
+            for check in suggested_checks(chain.trigger_class):
+                st.write("• " + check)
+        st.markdown('#### What remains unknown')
+        st.write("Why the selected event occurred, whether it caused the reported impact, and whether other sources would change the conclusion.")
+        if chain.symptoms:
+            order = ("The selected trigger precedes the selected symptoms." if chain.chronology_verified
+                     else "The selected events do not establish the expected time order.")
+        else:
+            order = "No symptom was selected, so trigger-to-symptom ordering cannot be checked."
+        st.markdown('#### Sequence check')
+        st.write(order + " This check does not establish causation.")
+        if chain.notes:
+            with st.expander("Analysis notes and exclusions", expanded=True):
+                for note in chain.notes:
+                    if not note.startswith("Chronology verified"):
+                        st.write("• " + note)
+        if res.llm_used:
+            with st.expander("AI-generated interpretation"):
+                st.caption("Generated text may contain unsupported interpretations or recommendations. Check each claim against the logs before acting.")
+                st.markdown(res.narrative)
 
-    for w in res.warnings:
-        st.markdown(ui.note_html(w), unsafe_allow_html=True)
-
-    items = ""
-    for p in chain.precursors:
-        items += ui.timeline_item("precursor", str(p["first_seen"]),
-            f"x{p['count']} · event {p['example_event_id']}", ui.esc(p["template_text"]))
-    if chain.trigger:
-        t = chain.trigger
-        fc = getattr(chain, "trigger_class", "")
-        fc_label = f" [{fc}]" if fc and fc != "UNKNOWN" else ""
-        items += ui.timeline_item("trigger", str(t.ts),
-            f"event {t.event_id} · {t.component}{fc_label}", ui.esc(t.message),
-            trace=t.stack_trace or "")
-    for tr in chain.transitions:
-        items += ui.timeline_item("transition", str(tr.ts),
-            f"event {tr.event_id} · {tr.component}", ui.esc(tr.message))
-    for s in chain.symptoms:
-        items += ui.timeline_item("symptom", str(s["first_seen"]),
-            f"x{s['count']} · event {s['example_event_id']}", ui.esc(s["template_text"]))
-
-    if items:
-        st.markdown(ui.section_html("Causal chain", "trigger precedes symptoms"),
-                    unsafe_allow_html=True)
-        st.markdown(f'<div class="tl rise">{items}</div>', unsafe_allow_html=True)
-
-    if has_cause:
-        notes = [n for n in chain.notes if not n.startswith("Chronology verified")]
-        if notes:
-            st.markdown(ui.section_html("Exclusions & notes"), unsafe_allow_html=True)
-            for n in notes:
-                st.markdown(ui.note_html(n), unsafe_allow_html=True)
-    elif chain.notes:
-        # Show notes even when there's no trigger (e.g. unknown tenant, healthy tenant)
-        st.markdown(ui.section_html("Analysis notes"), unsafe_allow_html=True)
-        for n in chain.notes:
-            st.markdown(ui.note_html(n), unsafe_allow_html=True)
-
-    if res.evidence:
-        st.markdown(ui.section_html("Evidence", f"{len(res.evidence)} cited lines"),
-                    unsafe_allow_html=True)
-        for e in res.evidence:
-            st.markdown(ui.evidence_html(e.level, e.citation(), e.component,
-                                         e.message, e.stack_trace), unsafe_allow_html=True)
-
-    if res.llm_used:
-        st.markdown(ui.section_html("Analyst narrative", provider_label if live else ""),
-                    unsafe_allow_html=True)
-        st.markdown(res.narrative)
+    with right:
+        st.markdown('<div class="workspace-label">OBSERVATIONS</div>', unsafe_allow_html=True)
+        st.markdown('### Event sequence')
+        st.caption("A sample of retrieved events, ordered by timestamp. Labels describe the engine’s selection, not proven causes.")
+        if not res.evidence:
+            st.info("No evidence lines were retrieved for this investigation.")
+        for e in sorted(res.evidence, key=lambda row: (row.ts, row.event_id)):
+            role = roles.get(e.event_id, "Context")
+            st.markdown(
+                f'<div class="event-row"><div class="event-meta"><span>{ui.esc(e.ts)}</span>'
+                f'<span class="event-role">{ui.esc(role)}</span><span>{ui.esc(e.level)} · #{e.event_id}</span></div>'
+                f'<div class="event-component">{ui.esc(e.component)}</div>'
+                f'<div class="event-message">{ui.esc(e.message)}</div></div>', unsafe_allow_html=True)
+            with st.expander(f"Inspect event {e.event_id} · source and raw detail"):
+                st.code(e.message, language=None)
+                st.caption(f"Source: {e.citation()} · Tenant: {e.tenant_id}")
+                if e.stack_trace:
+                    st.code(e.stack_trace, language=None)
+        with st.expander("Processing details"):
+            st.write(f"{stats.events:,} log lines ingested · {stats.distinct_templates} templates · {stats.ingest_seconds:.2f}s ingestion")
+            st.caption("Counts describe the ingested corpus, not necessarily the incident's impact.")
 
 
 # ─────────────────────────────── HOME view ──────────────────────────────────
 def view_home():
-    st.markdown(ui.hero_html(), unsafe_allow_html=True)
-    st.markdown(ui.section_html("How it works"), unsafe_allow_html=True)
-    st.markdown(ui.overview_html(), unsafe_allow_html=True)
-
-    st.markdown(ui.section_html("Try a scenario"), unsafe_allow_html=True)
-    st.markdown('<div class="samples-intro">Pick a scenario to run it instantly, or '
-                'write your own question below.</div>', unsafe_allow_html=True)
+    st.markdown('<div class="home-eyebrow">INVESTIGATION WORKSPACE</div>'
+                '<h1 class="home-title">Find the signal.<br>Follow the evidence.</h1>'
+                '<p class="home-lead">Turn a noisy log corpus into a focused investigation. '
+                'Review each observation before deciding what it means.</p>', unsafe_allow_html=True)
+    st.markdown('<div class="home-label">START AN INVESTIGATION</div>', unsafe_allow_html=True)
+    st.text_input("Incident question", key="q", placeholder="What happened, to which tenant, and when?")
+    st.caption("Include a tenant and an incident time where possible. Choose log files in the sidebar.")
+    st.button("Investigate logs", type="primary", on_click=_investigate)
+    st.markdown('<div class="home-divider"></div><div class="home-label">EXPLORE THE SAMPLE DATA</div>'
+                '<p class="home-support">Try a prepared investigation to see how the evidence is organized.</p>', unsafe_allow_html=True)
     for row in [SAMPLES[:2], SAMPLES[2:]]:
         cols = st.columns(2)
         for col, (tag, color, title, desc, q) in zip(cols, row):
             with col:
                 st.markdown(ui.scard_html(tag, color, title, desc, q), unsafe_allow_html=True)
-                st.button("Run scenario", key=f"s_{tag}", on_click=_goto, args=(q,),
+                st.button("Open example", key=f"s_{tag}", on_click=_goto, args=(q,),
                           use_container_width=True)
-
-    st.markdown(ui.section_html("Ask your own"), unsafe_allow_html=True)
-    st.text_input("query", key="q", label_visibility="collapsed",
-                  placeholder="e.g. What caused the latency spike for TENANT-C?")
-    st.button("Investigate", type="primary", on_click=_investigate)
-
-    st.markdown(ui.section_html("Built with"), unsafe_allow_html=True)
-    st.markdown(ui.tech_stack_html(), unsafe_allow_html=True)
 
 
 # ─────────────────────────────── RESULT view ────────────────────────────────
@@ -386,24 +407,24 @@ def view_result(chosen, use_vectors, use_llm):
         st.markdown('<div class="topbar"><span class="crumb">Overview&nbsp;/&nbsp;'
                     '<b>Investigation</b></span></div>', unsafe_allow_html=True)
 
-    st.markdown('<div class="sec-label">Incident question</div>', unsafe_allow_html=True)
-    st.text_input("query", key="q", label_visibility="collapsed")
-    c1, _ = st.columns([0.26, 0.74])
-    c1.button("Investigate", type="primary", on_click=_investigate, use_container_width=True)
+    with st.expander("Edit investigation question", expanded=not bool(st.session_state.get("result"))):
+        st.text_input("Incident question", key="q")
+        st.button("Investigate", type="primary", on_click=_investigate)
 
     if pending and not chosen:
+        st.session_state.pop("result", None)
         st.markdown(ui.note_html(
             "No log files selected. Pick at least one in the Corpus section of the sidebar."),
             unsafe_allow_html=True)
 
     stored = st.session_state.get("result")
     if stored:
-        render_result(stored["res"], stored["stats"])
+        render_result(stored["res"], stored["stats"], stored.get("sources", []), chosen)
     elif not pending:
         st.markdown(
             '<div class="empty rise"><div class="ring"><div class="core"></div></div>'
             '<h3>Enter a question and press Investigate</h3>'
-            '<p>The engine returns a cited root cause — not a wall of logs.</p></div>',
+            '<p>The engine retrieves evidence and proposes a hypothesis to investigate.</p></div>',
             unsafe_allow_html=True)
 
 

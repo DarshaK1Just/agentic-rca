@@ -1,0 +1,60 @@
+{
+  "dataset": "logfit-project/Thunderbird",
+  "revision": "6b4a6401591e85a534c401a49355553631133bd0",
+  "files": [
+    {
+      "local_name": "thunderbird-0.parquet",
+      "remote_path": "data/train-00000-of-00074.parquet",
+      "bytes": 42704132,
+      "sha256": "ba681d346c8a1a87a8f67f09a83b88774ade22ccc07354d3d51a1680b47347b1"
+    },
+    {
+      "local_name": "thunderbird-1.parquet",
+      "remote_path": "data/train-00001-of-00074.parquet",
+      "bytes": 40151284,
+      "sha256": "b3d9799a497ca6858f8cc3a1b287c1e7a1a36bf77759ddfc3f29ea8db4d8c737"
+    },
+    {
+      "local_name": "thunderbird-2.parquet",
+      "remote_path": "data/train-00002-of-00074.parquet",
+      "bytes": 40610787,
+      "sha256": "c4ede1861a42261f8cb5ad2a8301467f7dee890f0f730494c01371aedce2621c"
+    },
+    {
+      "local_name": "thunderbird-3.parquet",
+      "remote_path": "data/train-00003-of-00074.parquet",
+      "bytes": 49456064,
+      "sha256": "d3f435a421dfbd55c3aec7b75e388f361c3fe4d6615d1a2fe844b812ef4d2d68"
+    },
+    {
+      "local_name": "thunderbird-4.parquet",
+      "remote_path": "data/train-00004-of-00074.parquet",
+      "bytes": 49217809,
+      "sha256": "fa82e28cde101b7a23ce2999241a708069c0b25e908a0ccb6db4ebaf36d95e34"
+    },
+    {
+      "local_name": "thunderbird-5.parquet",
+      "remote_path": "data/train-00005-of-00074.parquet",
+      "bytes": 39071406,
+      "sha256": "873bfb50a6716ebc5beac59bcea3a50d6cac20c3726bf2d66267c2473140567e"
+    },
+    {
+      "local_name": "thunderbird-6.parquet",
+      "remote_path": "data/train-00006-of-00074.parquet",
+      "bytes": 30352869,
+      "sha256": "46a88158755a0d1c961226a6c7706f922e5d32204bd348be234e5415a5c906d8"
+    },
+    {
+      "local_name": "thunderbird-7.parquet",
+      "remote_path": "data/train-00007-of-00074.parquet",
+      "bytes": 23512460,
+      "sha256": "b02f4f69dd5aa11f47af8ffc914a8fc00e3fdba10eea3df6b53eb0111b17940f"
+    },
+    {
+      "local_name": "thunderbird-8.parquet",
+      "remote_path": "data/train-00008-of-00074.parquet",
+      "bytes": 27773442,
+      "sha256": "b8c8f6d23837f7b8eeac2d61fc9ba66448294b1cd4f2980ef906605b39496129"
+    }
+  ]
+}

@@ -70,19 +70,20 @@ def test_parser_unknown_format_falls_back_to_RAW():
 
 def test_parser_no_drop_all_lines(tmp_path):
     """Every log record (logical event) must be ingested — nothing silently lost.
-    A non-timestamped, non-JSON line gets coalesced as a stack-trace continuation
-    of the preceding record — this is correct behaviour, not a drop."""
+    Unrecognised lines remain distinct RAW events; only identifiable stack
+    continuations belong to the preceding record."""
     mixed = tmp_path / "mixed.log"
     lines = [
         '2026-05-26T12:00:00Z [TENANT-T] INFO [svc.A] normal line ok\n',
         '{"ts":"2026-05-26T12:00:01Z","tenant":"TENANT-T","level":"ERROR","message":"boom"}\n',
         '2026-05-26T12:00:02Z [TENANT-T] WARN [svc.B] another line\n',
-        'COMPLETELY UNPARSEABLE LINE\n',  # coalesced into the WARN above, not dropped
+        'COMPLETELY UNPARSEABLE LINE\n',  # preserved as a distinct RAW event
     ]
     mixed.write_text("".join(lines))
     events = ingest_file(str(mixed))
-    # 3 events (INFO, ERROR-from-JSON, WARN); the unparseable line coalesces into WARN
-    assert len(events) == 3
+    assert len(events) == 4
+    assert events[-1].level.value == "RAW"
+    assert events[-1].message == "COMPLETELY UNPARSEABLE LINE"
     # Verify JSON line was correctly parsed
     json_ev = next(e for e in events if "boom" in e.message)
     assert json_ev.level.value == "ERROR"

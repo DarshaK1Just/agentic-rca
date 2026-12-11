@@ -14,8 +14,11 @@ _CITE = re.compile(r"event\s+(\d+)", re.IGNORECASE)
 
 
 def verify_citations(narrative: str, evidence: list[EvidenceRow]) -> tuple[bool, list[int]]:
-    """Return (ok, unsupported_ids). ok=True when every cited event_id was retrieved."""
+    """Check cited IDs exist in the retrieved set, not whether claims are supported.
+
+    An uncited narrative cannot pass an event-reference check.
+    """
     allowed = {e.event_id for e in evidence}
     cited = {int(m.group(1)) for m in _CITE.finditer(narrative)}
     unsupported = sorted(cited - allowed)
-    return (len(unsupported) == 0, unsupported)
+    return (bool(cited) and len(unsupported) == 0, unsupported)
